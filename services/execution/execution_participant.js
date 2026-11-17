@@ -40,8 +40,8 @@ async function executeWorkload(workload, trace_id, execution_id, context = {}) {
   };
 
   let capabilityId = null;
-  let purpose = process.env.MASTERDB_PURPOSE || 'environmental_monitoring';
-  let applicationId = process.env.MASTERDB_APPLICATION_ID || 'app-tantra-gated-bridge';
+  let purpose = null;
+  let applicationId = process.env.MASTERDB_APPLICATION_ID || 'TANTRA';
 
   if (typeof workload === 'object' && workload !== null) {
     if (workload.capability_id) capabilityId = workload.capability_id;
@@ -64,35 +64,94 @@ async function executeWorkload(workload, trace_id, execution_id, context = {}) {
     }
 
     const contract = await client.getContract(capabilityId, token);
+    const accessPurpose = purpose || contract.required_purpose || process.env.MASTERDB_PURPOSE;
+    if (!accessPurpose) {
+      throw new Error(`MASTERDB contract did not provide a required purpose for ${capabilityId}`);
+    }
 
     const grant = await client.requestAccess({
       token,
       capabilityId,
       applicationId,
-      purpose
+      capabilityVersion: contract.capability_version,
+      purpose: accessPurpose
     });
 
-    const queryParams = (typeof workload === 'object' && workload.query_params) ? workload.query_params : {};
+    if (!grant || grant.authorized !== true) {
+      const reason = grant && typeof grant.reason === 'string' ? `: ${grant.reason}` : '';
+      throw new Error(`MASTERDB access request denied${reason}`);
+    }
+
     const grantToken = grant.access_token || grant.grant_token;
+    if (!grantToken) {
+      throw new Error('MASTERDB access grant did not include an access token');
+    }
+
+    const suppliedQueryParams = typeof workload === 'object' && workload !== null
+      ? workload.query_params
+      : undefined;
+    if (
+      suppliedQueryParams !== undefined
+      && (!suppliedQueryParams || typeof suppliedQueryParams !== 'object' || Array.isArray(suppliedQueryParams))
+    ) {
+      throw new Error('MASTERDB query_params must be an object');
+    }
+    const queryParams = suppliedQueryParams && Object.keys(suppliedQueryParams).length > 0
+      ? suppliedQueryParams
+      : { limit: 100 };
     const retrieval = await client.retrieveData({
       token,
       grantToken,
       capabilityId,
+      requestId: grant.request_id,
       applicationId,
       queryParams,
       traceId: trace_id,
       executionId: execution_id
     });
 
+    if (!retrieval || typeof retrieval !== 'object' || Array.isArray(retrieval)) {
+      throw new Error('MASTERDB retrieval response must be an object');
+    }
+    const retrievalData = retrieval.data !== undefined ? retrieval.data : retrieval;
+    const retrievalDataObject = retrievalData && typeof retrievalData === 'object'
+      ? retrievalData
+      : {};
+    const records = Array.isArray(retrieval.records)
+      ? retrieval.records
+      : Array.isArray(retrievalDataObject.records)
+        ? retrievalDataObject.records
+        : undefined;
+    const totalRecords = retrievalDataObject.count !== undefined
+      ? retrievalDataObject.count
+      : retrieval.total_records;
+    const returnedRecords = retrievalDataObject.returned_count !== undefined
+      ? retrievalDataObject.returned_count
+      : Array.isArray(records)
+        ? records.length
+        : undefined;
+    const contentDigest = retrieval.content_digest_sha256 || retrievalDataObject.content_digest_sha256;
+    const retrievalProvenance = retrieval.provenance && typeof retrieval.provenance === 'object'
+      ? retrieval.provenance
+      : {};
+    const retrievalTimestamp = retrieval.retrieval_timestamp
+      || retrieval.retrieved_at
+      || retrievalDataObject.retrieval_timestamp
+      || retrievalDataObject.retrieved_at
+      || retrievalProvenance.retrieval_timestamp
+      || retrievalProvenance.retrieved_at;
+
     result.governed_capability = {
+      ...retrieval,
       capability_id: capabilityId,
       contract_name: contract.capability_name,
       domain: contract.domain,
       grant_id: grant.request_id,
-      records: retrieval.records,
-      total_records: retrieval.total_records,
-      content_digest_sha256: retrieval.content_digest_sha256,
-      retrieval_timestamp: retrieval.retrieval_timestamp || retrieval.retrieved_at
+      records,
+      total_records: totalRecords,
+      returned_records: returnedRecords,
+      content_digest_sha256: contentDigest,
+      retrieval_timestamp: retrievalTimestamp
     };
 
     // Optional VAJRA TrustStore provenance recording (fails open if disabled/unavailable)
@@ -106,8 +165,8 @@ async function executeWorkload(workload, trace_id, execution_id, context = {}) {
           dataset_id: (contract && contract.dataset_id) ? contract.dataset_id : capabilityId,
           access_grant_ref: grant.request_id || grant.grant_id || 'unassigned_grant_ref',
           workflow_id: execution_id,
-          record_count: retrieval.total_records !== undefined ? retrieval.total_records : (Array.isArray(retrieval.records) ? retrieval.records.length : 0),
-          content_digest: retrieval.content_digest_sha256,
+          record_count: returnedRecords,
+          content_digest: contentDigest,
           retrieval_outcome: 'SUCCESS'
         });
         result.vajra_provenance = provenanceReceipt;

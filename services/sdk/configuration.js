@@ -41,9 +41,9 @@ class Configuration {
         timeoutMs: parseInt(process.env.INSIGHTFLOW_TIMEOUT_MS) || 10000
       },
       masterdb: {
-        url: process.env.MASTERDB_URL || 'http://localhost:8080',
-        timeoutMs: parseInt(process.env.MASTERDB_TIMEOUT_MS) || 10000,
-        applicationId: process.env.MASTERDB_APPLICATION_ID || 'app-tantra-gated-bridge',
+        url: process.env.MASTERDB_URL || 'https://kosha.blackholeinfiverse.com/tantra',
+        timeoutMs: parseInt(process.env.MASTERDB_TIMEOUT_MS) || 30000,
+        applicationId: process.env.MASTERDB_APPLICATION_ID || 'TANTRA',
         defaultCapabilityId: process.env.MASTERDB_CAPABILITY_ID || 'cap-mangrove-monitoring',
         defaultPurpose: process.env.MASTERDB_PURPOSE || 'environmental_monitoring'
       },

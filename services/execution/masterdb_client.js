@@ -14,7 +14,7 @@ class MasterDbClient {
   /**
    * @param {Object} options
    * @param {string} [options.baseUrl] - MASTERDB base URL (default: http://localhost:8080)
-   * @param {number} [options.timeoutMs] - Request timeout in milliseconds (default: 10000)
+   * @param {number} [options.timeoutMs] - Request timeout in milliseconds (default: 30000)
    * @param {string} [options.applicationId] - Calling application identifier
    */
   constructor(options = {}) {
@@ -26,8 +26,8 @@ class MasterDbClient {
     if (this.baseUrl && !this.baseUrl.startsWith('http://') && !this.baseUrl.startsWith('https://')) {
       throw new Error(`Invalid MASTERDB_URL: "${this.baseUrl}". Must begin with http:// or https://`);
     }
-    this.timeoutMs = options.timeoutMs || parseInt(process.env.MASTERDB_TIMEOUT_MS) || 10000;
-    this.applicationId = options.applicationId || process.env.MASTERDB_APPLICATION_ID || 'app-tantra-gated-bridge';
+    this.timeoutMs = options.timeoutMs || parseInt(process.env.MASTERDB_TIMEOUT_MS) || 30000;
+    this.applicationId = options.applicationId || process.env.MASTERDB_APPLICATION_ID || 'TANTRA';
   }
 
   /**
@@ -62,7 +62,12 @@ class MasterDbClient {
       }
 
       if (!response.ok) {
-        const errorMsg = (data && (data.detail || data.error || data.message)) || `HTTP ${response.status} ${response.statusText}`;
+        const details = data && (data.detail || data.error || data.message);
+        const errorMsg = typeof details === 'string'
+          ? details
+          : details
+            ? JSON.stringify(details)
+            : `HTTP ${response.status} ${response.statusText}`;
         const error = new Error(`MASTERDB request failed [${response.status}]: ${errorMsg}`);
         error.status = response.status;
         error.response = data;
@@ -87,6 +92,7 @@ class MasterDbClient {
    * @param {Object} [filter]
    * @param {string} [filter.domain]
    * @param {string} [filter.status]
+   * @param {string} [filter.search]
    * @returns {Promise<Array<Object>>}
    */
   async discoverCapabilities(filter = {}, token = null) {
@@ -99,6 +105,7 @@ class MasterDbClient {
     const params = new URLSearchParams();
     if (actualFilter.domain) params.append('domain', actualFilter.domain);
     if (actualFilter.status) params.append('status', actualFilter.status);
+    if (actualFilter.search) params.append('search', actualFilter.search);
     const qs = params.toString() ? `?${params.toString()}` : '';
     const headers = actualToken ? { 'Authorization': `Bearer ${actualToken}` } : {};
     return await this._request(`/capabilities${qs}`, { method: 'GET', headers });
@@ -122,20 +129,23 @@ class MasterDbClient {
    * @param {string} params.token - Sarathi RS256 JWT
    * @param {string} params.capabilityId - Target capability ID
    * @param {string} [params.applicationId] - Consumer application ID
-   * @param {string} [params.purpose] - Declared purpose
-   * @param {number} [params.requestedTtlSeconds] - Grant TTL (default: 3600)
+   * @param {string} params.purpose - Declared purpose
+   * @param {string} [params.capabilityVersion] - Contract capability version
+   * @param {string} [params.requestId] - Idempotent access request identifier
    * @returns {Promise<Object>} Access grant with access_token and request_id
    */
-  async requestAccess({ token, capabilityId, applicationId, purpose, requestedTtlSeconds = 3600 }) {
+  async requestAccess({ token, capabilityId, applicationId, capabilityVersion, purpose, requestId }) {
     if (!token) throw new Error('Sarathi JWT token is required for access request');
     if (!capabilityId) throw new Error('capabilityId is required');
+    if (!purpose) throw new Error('purpose is required');
 
     const body = {
       application_id: applicationId || this.applicationId,
       capability_id: capabilityId,
-      purpose: purpose || 'environmental_monitoring',
-      requested_ttl_seconds: requestedTtlSeconds
+      purpose
     };
+    if (capabilityVersion) body.capability_version = capabilityVersion;
+    if (requestId) body.request_id = requestId;
 
     return await this._request('/access/request', {
       method: 'POST',
@@ -152,18 +162,29 @@ class MasterDbClient {
    * @param {string} params.token - Sarathi RS256 JWT
    * @param {string} params.grantToken - Grant token returned from requestAccess (access_token)
    * @param {string} params.capabilityId - Target capability ID
+   * @param {string} [params.requestId] - Access request identifier
    * @param {string} [params.applicationId] - Consumer application ID
    * @param {Object} [params.queryParams] - Query filter parameters
    * @param {string} [params.traceId] - Distributed trace ID
    * @param {string} [params.executionId] - Workload execution ID
-   * @returns {Promise<Object>} Retrieved capability payload with records and digest
+   * @returns {Promise<Object>} MasterDB retrieval response with data and provenance
    */
-  async retrieveData({ token, grantToken, capabilityId, applicationId, queryParams = {}, traceId = null, executionId = null }) {
+  async retrieveData({
+    token,
+    grantToken,
+    capabilityId,
+    requestId,
+    applicationId,
+    queryParams = {},
+    traceId = null,
+    executionId = null
+  }) {
     if (!token) throw new Error('Sarathi JWT token is required for retrieval');
     if (!grantToken) throw new Error('grantToken is required for retrieval');
     if (!capabilityId) throw new Error('capabilityId is required');
 
     const body = {
+      ...(requestId ? { request_id: requestId } : {}),
       application_id: applicationId || this.applicationId,
       access_token: grantToken,
       query_params: queryParams,

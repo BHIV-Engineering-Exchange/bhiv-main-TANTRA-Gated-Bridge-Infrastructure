@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
@@ -13,5 +14,21 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-const result = spawnSync(process.execPath, ['--test', ...files], { stdio: 'inherit' });
-process.exit(result.status ?? 1);
+const replayStorageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tantra-unit-replay-'));
+let exitCode = 1;
+
+try {
+  const result = spawnSync(
+    process.execPath,
+    ['--test', '--test-concurrency=1', ...files],
+    {
+      stdio: 'inherit',
+      env: { ...process.env, REPLAY_STORAGE_DIR: replayStorageDir }
+    }
+  );
+  exitCode = result.status ?? 1;
+} finally {
+  fs.rmSync(replayStorageDir, { recursive: true, force: true });
+}
+
+process.exit(exitCode);

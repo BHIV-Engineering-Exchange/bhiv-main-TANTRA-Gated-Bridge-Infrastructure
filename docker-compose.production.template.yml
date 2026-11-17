@@ -40,6 +40,8 @@ services:
       - SARATHI_URL=http://tantra-sarathi:3001
       - BRIDGE_URL=http://tantra-bridge:3002
       - INSIGHTFLOW_URL=http://tantra-insightflow:3005
+      - MASTERDB_BASE_URL=${MASTERDB_BASE_URL:-https://kosha.blackholeinfiverse.com}
+      - MASTERDB_TIMEOUT_MS=${MASTERDB_TIMEOUT_MS:-30000}
     networks:
       - tantra-network
     depends_on:
@@ -128,7 +130,9 @@ services:
       - PORT=3003
       - SARATHI_URL=http://tantra-sarathi:3001
       - BUCKET_URL=http://tantra-bucket:3004
-      - MASTERDB_URL=${MASTERDB_URL:-https://bhiv-masterdb-ingestion-certification.onrender.com}
+      - MASTERDB_URL=${MASTERDB_URL:-https://kosha.blackholeinfiverse.com/tantra}
+      - MASTERDB_APPLICATION_ID=${MASTERDB_APPLICATION_ID:-TANTRA}
+      - MASTERDB_TIMEOUT_MS=${MASTERDB_TIMEOUT_MS:-30000}
       - VAJRA_URL=${VAJRA_URL:-http://blackhole-node-1:8080}
       - VAJRA_TANTRA_SECRET=${VAJRA_TANTRA_SECRET:-}
       - VAJRA_PROVENANCE_ENABLED=${VAJRA_PROVENANCE_ENABLED:-false}

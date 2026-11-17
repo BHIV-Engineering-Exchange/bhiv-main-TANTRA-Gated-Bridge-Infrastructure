@@ -104,6 +104,12 @@ const TRUSTED_SERVICE_POLICIES = {
     allowedAudiences: ['tantra-bridge', 'masterdb'],
     defaultAudience: 'tantra-bridge'
   },
+  'tantra-core': {
+    allowedRoles: ['ecosystem-reader'],
+    defaultRoles: ['ecosystem-reader'],
+    allowedAudiences: ['masterdb'],
+    defaultAudience: 'masterdb'
+  },
   'tantra-sdk': {
     allowedRoles: ['ecosystem-reader'],
     defaultRoles: ['ecosystem-reader'],

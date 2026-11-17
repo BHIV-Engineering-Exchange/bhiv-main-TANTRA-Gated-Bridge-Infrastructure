@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const path = require('path');
 const swaggerUi = require('swagger-ui-express');
 const swaggerSpec = require('./swagger');
-const { requestMasterdbToken } = require('./masterdb_auth');
+const { requestSarathiToken } = require('./sarathi_auth');
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 require('dotenv').config();
 
@@ -39,20 +39,12 @@ if (
   masterdbBaseUrl.hostname = 'host.docker.internal';
 }
 const MASTERDB_BASE_URL = masterdbBaseUrl.toString().replace(/\/+$/, '');
-const MASTERDB_AUTH_ACTOR = process.env.MASTERDB_AUTH_ACTOR;
-const MASTERDB_AUTH_PASSWORD = process.env.MASTERDB_AUTH_PASSWORD || process.env.AUTH_PASSWORD;
-let masterdbAccessToken = null;
 
 async function getMasterdbAccessToken() {
-  if (masterdbAccessToken) return masterdbAccessToken;
-  const token = await requestMasterdbToken({
+  return requestSarathiToken({
     axios,
-    baseUrl: MASTERDB_BASE_URL,
-    actor: MASTERDB_AUTH_ACTOR,
-    password: MASTERDB_AUTH_PASSWORD
+    sarathiUrl: SARATHI_URL
   });
-  masterdbAccessToken = token;
-  return token;
 }
 
 app.get('/health', (req, res) => {

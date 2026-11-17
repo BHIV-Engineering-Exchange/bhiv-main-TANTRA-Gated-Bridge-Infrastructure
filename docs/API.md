@@ -24,9 +24,9 @@ GET /health
 ```
 GET /masterdb/capabilities
 ```
-Optional query parameters: `domain`, `status`, and `search`. Core authenticates with MasterDB using `MASTERDB_AUTH_PASSWORD` and forwards the request to `/tantra/capabilities`.
+Optional query parameters: `domain`, `status`, and `search`. Core obtains an RS256 JWT from Sarathi with the `masterdb` audience and forwards the request to `/tantra/capabilities`.
 
-**Configuration**: Set `MASTERDB_BASE_URL`, `MASTERDB_AUTH_ACTOR`, and `MASTERDB_AUTH_PASSWORD` in the TANTRA environment. The MasterDB deployment must also have server-side authentication configured to issue tokens; setting the TANTRA client credentials alone does not enable token issuance.
+**Configuration**: Set `MASTERDB_BASE_URL` to the MasterDB HTTPS origin and configure `SARATHI_URL` to the TANTRA Sarathi service. MasterDB must trust Sarathi's matching RSA public key in `AUTH_JWT_PUBLIC_KEY`. The execution service's `MASTERDB_URL` uses the `/tantra` API prefix; its default application ID is `TANTRA`. The MasterDB owner must also authorize the calling Sarathi service principal to represent that application. `MASTERDB_TIMEOUT_MS` defaults to 30000 to accommodate slower contract responses.
 
 **Error Response** (502): MasterDB authentication or the upstream capabilities request failed.
 
@@ -42,13 +42,16 @@ POST /masterdb/access/request
 Content-Type: application/json
 ```
 Required body fields: `application_id`, `capability_id`, and `purpose`. Optional fields: `capability_version` and `request_id`. Core forwards the request to MasterDB and returns its response.
+TANTRA uses the capability contract's `capability_version` and `required_purpose` when the caller does not supply a purpose. MasterDB may deny requests with an incompatible purpose.
 
 ### MasterDB Capability Data Retrieval
 ```
 POST /masterdb/capabilities/{capabilityId}/retrieve
 Content-Type: application/json
 ```
-Send the issued `access_token` and retrieval parameters. Core maps an optional `filters` object to MasterDB's `query_params` field. A real access token from an approved access request is required; a placeholder token will be rejected.
+Send the approved grant's `request_id` and `access_token`, plus `application_id`, `query_params`, `trace_id`, and `execution_id`. Core maps an optional `filters` object to MasterDB's `query_params` field. TANTRA requests up to 100 records by default (`query_params: { "limit": 100 }`); callers can provide `"limit": "all"` or `"all": true` when authorized and appropriate. A real access token from an approved access request is required; a placeholder token will be rejected.
+
+The MasterDB response includes `data`, `provenance`, `access_metadata`, `request_id`, and `content_digest_sha256`. `data.count` and `data.returned_count` distinguish available and returned records. Provenance is reported as supplied by MasterDB; a `PENDING` source status or `NOT VERIFIED` validation status does not establish that the source was freshly fetched or independently validated.
 
 ### Sarathi Dependency Diagnostic
 ```

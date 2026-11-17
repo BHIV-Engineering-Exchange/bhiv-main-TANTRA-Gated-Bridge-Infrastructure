@@ -1,7 +1,9 @@
 
 import os
-import requests
+import uuid
 from urllib.parse import quote
+
+import requests
 
 MASTERDB_BASE_URL = os.getenv(
     "MASTERDB_BASE_URL",
@@ -12,50 +14,36 @@ if MASTERDB_BASE_URL.endswith("/docs"):
 
 TIMEOUT_SECONDS = 15
 
-_ACCESS_TOKEN = None
-
 
 def get_masterdb_token():
-    global _ACCESS_TOKEN
-
-    if _ACCESS_TOKEN:
-        return _ACCESS_TOKEN
-
-    actor = os.getenv("MASTERDB_AUTH_ACTOR")
-    if not actor:
-        raise RuntimeError(
-            "MASTERDB_AUTH_ACTOR is missing in TANTRA."
-        )
-
-    password = (
-        os.getenv("MASTERDB_AUTH_PASSWORD")
-        or os.getenv("AUTH_PASSWORD")
-    )
-
-    if not password:
-        raise RuntimeError(
-            "MASTERDB_AUTH_PASSWORD is missing in TANTRA."
-        )
+    sarathi_url = os.getenv(
+        "SARATHI_URL", "http://localhost:3001"
+    ).rstrip("/")
+    actor = os.getenv("SARATHI_ACTOR", "tantra-core")
 
     response = requests.post(
-        f"{MASTERDB_BASE_URL}/auth/token",
+        f"{sarathi_url}/token",
         json={
+            "trace_id": str(uuid.uuid4()),
+            "execution_id": str(uuid.uuid4()),
+            "algorithm": "RS256",
             "actor": actor,
-            "password": password,
+            "audience": "masterdb",
+            "roles": ["ecosystem-reader"],
         },
         timeout=TIMEOUT_SECONDS,
     )
     response.raise_for_status()
 
     token_data = response.json()
-    _ACCESS_TOKEN = token_data.get("access_token")
+    token = token_data.get("token")
 
-    if not _ACCESS_TOKEN:
+    if not isinstance(token, str) or not token.strip():
         raise RuntimeError(
-            "MASTERDB did not return an access token."
+            "Sarathi did not return an RS256 token."
         )
 
-    return _ACCESS_TOKEN
+    return token
 
 
 def masterdb_request(method, path, **kwargs):

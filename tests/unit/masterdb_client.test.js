@@ -32,18 +32,24 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
   const baseUrl = `http://127.0.0.1:${port}`;
+  const tantraBaseUrl = `${baseUrl}/tantra`;
   const client = new MasterDbClient({ baseUrl, timeoutMs: 200, applicationId: 'test-tantra-app' });
 
   await t.test('discoverCapabilities sends proper GET with query parameters', async () => {
     recordedRequests = [];
     mockStatusCode = 200;
-    mockResponseBody = [{ capability_id: 'cap-mangrove-monitoring', domain: 'geospatial' }];
+    mockResponseBody = [{ capability_id: 'cap-gev-earthquake-monitoring', domain: 'seismic' }];
 
-    const result = await client.discoverCapabilities({ domain: 'geospatial', status: 'ACTIVE' });
+    const result = await client.discoverCapabilities({
+      domain: 'seismic',
+      status: 'ACTIVE',
+      search: 'earthquake'
+    });
     assert.equal(result.length, 1);
+    assert.equal(result[0].capability_id, 'cap-gev-earthquake-monitoring');
     assert.equal(recordedRequests.length, 1);
     assert.equal(recordedRequests[0].method, 'GET');
-    assert.equal(recordedRequests[0].url, '/capabilities?domain=geospatial&status=ACTIVE');
+    assert.equal(recordedRequests[0].url, '/capabilities?domain=seismic&status=ACTIVE&search=earthquake');
   });
 
   await t.test('getContract sends GET for capability contract', async () => {
@@ -51,10 +57,11 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
     mockStatusCode = 200;
     mockResponseBody = { capability_id: 'cap-mangrove-monitoring', capability_name: 'Mangrove Coverage' };
 
-    const result = await client.getContract('cap-mangrove-monitoring');
+    const result = await client.getContract('cap-mangrove-monitoring', 'jwt-rs256-mock-token');
     assert.equal(result.capability_id, 'cap-mangrove-monitoring');
     assert.equal(recordedRequests[0].method, 'GET');
     assert.equal(recordedRequests[0].url, '/capabilities/cap-mangrove-monitoring/contract');
+    assert.equal(recordedRequests[0].headers['authorization'], 'Bearer jwt-rs256-mock-token');
   });
 
   await t.test('requestAccess sends POST with Bearer token and grant request payload', async () => {
@@ -62,8 +69,9 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
     mockStatusCode = 200;
     mockResponseBody = {
       request_id: 'req-grant-101',
-      grant_token: 'grant-tok-xyz',
+      access_token: 'grant-tok-xyz',
       capability_id: 'cap-mangrove-monitoring',
+      authorized: true,
       status: 'GRANTED'
     };
 
@@ -71,18 +79,47 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
       token: 'jwt-rs256-mock-token',
       capabilityId: 'cap-mangrove-monitoring',
       applicationId: 'test-tantra-app',
+      capabilityVersion: '1.0.0',
       purpose: 'environmental_audit',
-      requestedTtlSeconds: 1800
+      requestId: 'req-idempotent-1'
     });
 
-    assert.equal(result.grant_token, 'grant-tok-xyz');
+    assert.equal(result.access_token, 'grant-tok-xyz');
     assert.equal(recordedRequests[0].method, 'POST');
     assert.equal(recordedRequests[0].url, '/access/request');
     assert.equal(recordedRequests[0].headers['authorization'], 'Bearer jwt-rs256-mock-token');
     assert.equal(recordedRequests[0].body.application_id, 'test-tantra-app');
     assert.equal(recordedRequests[0].body.capability_id, 'cap-mangrove-monitoring');
+    assert.equal(recordedRequests[0].body.capability_version, '1.0.0');
     assert.equal(recordedRequests[0].body.purpose, 'environmental_audit');
-    assert.equal(recordedRequests[0].body.requested_ttl_seconds, 1800);
+    assert.equal(recordedRequests[0].body.request_id, 'req-idempotent-1');
+    assert.equal('requested_ttl_seconds' in recordedRequests[0].body, false);
+
+    await assert.rejects(
+      client.requestAccess({
+        token: 'jwt-rs256-mock-token',
+        capabilityId: 'cap-mangrove-monitoring'
+      }),
+      /purpose is required/
+    );
+  });
+
+  await t.test('configuration: uses the documented application ID and timeout defaults', async () => {
+    recordedRequests = [];
+    mockStatusCode = 200;
+    mockResponseBody = { request_id: 'req-defaults' };
+    const defaultClient = new MasterDbClient({ baseUrl: tantraBaseUrl });
+
+    assert.equal(defaultClient.timeoutMs, 30000);
+    assert.equal(defaultClient.applicationId, 'TANTRA');
+    await defaultClient.requestAccess({
+      token: 'jwt-rs256-mock-token',
+      capabilityId: 'cap-gev-earthquake-monitoring',
+      purpose: 'seismic_hazard_monitoring'
+    });
+
+    assert.equal(recordedRequests[0].body.application_id, 'TANTRA');
+    assert.equal(recordedRequests[0].url, '/tantra/access/request');
   });
 
   await t.test('retrieveData sends POST with Bearer token, grant token, and trace context', async () => {
@@ -101,6 +138,7 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
       token: 'jwt-rs256-mock-token',
       grantToken: 'grant-tok-xyz',
       capabilityId: 'cap-mangrove-monitoring',
+      requestId: 'req-grant-101',
       queryParams: { region: 'Sundarbans' },
       traceId: 'tr-001',
       executionId: 'ex-002'
@@ -112,6 +150,8 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
     assert.equal(recordedRequests[0].url, '/capabilities/cap-mangrove-monitoring/retrieve');
     assert.equal(recordedRequests[0].headers['authorization'], 'Bearer jwt-rs256-mock-token');
     assert.equal(recordedRequests[0].body.access_token, 'grant-tok-xyz');
+    assert.equal(recordedRequests[0].body.request_id, 'req-grant-101');
+    assert.deepEqual(recordedRequests[0].body.query_params, { region: 'Sundarbans' });
     assert.equal(recordedRequests[0].body.trace_id, 'tr-001');
     assert.equal(recordedRequests[0].body.execution_id, 'ex-002');
   });
@@ -176,25 +216,36 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
     if (origUrl) process.env.MASTERDB_URL = origUrl;
   });
 
-  await t.test('executeWorkload: invokes MasterDbClient and attaches governed capability payload', async () => {
+  await t.test('executeWorkload: honors the contract and preserves earthquake retrieval metadata', async () => {
     const { executeWorkload } = require('../../services/execution/execution_participant');
-    process.env.MASTERDB_URL = baseUrl;
+    process.env.MASTERDB_URL = tantraBaseUrl;
     recordedRequests = [];
     mockStatusCode = 200;
 
-    // Set responses for contract, access grant, and retrieval
-    let step = 0;
+    const observations = Array.from({ length: 100 }, (_, index) => ({
+      id: `usgs-${index + 1}`,
+      magnitude: 4.1
+    }));
     server.removeAllListeners('request');
     server.on('request', async (req, res) => {
       let body = '';
       req.on('data', chunk => { body += chunk; });
       req.on('end', () => {
+        const requestBody = body ? JSON.parse(body) : null;
+        recordedRequests.push({
+          method: req.method,
+          url: req.url,
+          body: requestBody
+        });
         if (req.url.includes('/contract')) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({
-            capability_id: 'cap-mangrove-monitoring',
-            capability_name: 'Mangrove Monitoring',
-            domain: 'geospatial',
+            capability_id: 'cap-gev-earthquake-monitoring',
+            capability_name: 'Earthquake Monitoring',
+            domain: 'seismic',
+            dataset_id: 'dataset-gev-earthquake-monitoring',
+            capability_version: '1.0.0',
+            required_purpose: 'seismic_hazard_monitoring',
             contract_version: '1.0.0'
           }));
         }
@@ -209,11 +260,22 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
         if (req.url.includes('/retrieve')) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({
-            capability: { capability_id: 'cap-mangrove-monitoring' },
-            records: [{ id: 1, region: 'Delta' }],
-            total_records: 1,
+            data: {
+              count: 143,
+              returned_count: 100,
+              records: observations
+            },
+            capability: { capability_id: 'cap-gev-earthquake-monitoring' },
+            contract_version: '1.0.0',
+            provenance: {
+              source: 'USGS',
+              source_status: 'PENDING',
+              validation_status: 'NOT VERIFIED',
+              retrieval_timestamp: '2026-11-17T00:00:00Z'
+            },
+            request_id: 'grant-req-999',
+            access_metadata: { application_id: 'TANTRA' },
             content_digest_sha256: 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90',
-            retrieval_timestamp: new Date().toISOString()
           }));
         }
         res.writeHead(404);
@@ -226,21 +288,88 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
       bridgeTokenData: { aud: 'masterdb' }
     };
     const result = await executeWorkload(
-      { capability_id: 'cap-mangrove-monitoring', purpose: 'testing' },
+      {
+        capability_id: 'cap-gev-earthquake-monitoring',
+        query_params: {}
+      },
       'test-trace-id',
       'test-exec-id',
       mockContext
     );
 
     assert.ok(result.governed_capability);
-    assert.equal(result.governed_capability.capability_id, 'cap-mangrove-monitoring');
+    assert.equal(result.governed_capability.capability_id, 'cap-gev-earthquake-monitoring');
     assert.equal(result.governed_capability.grant_id, 'grant-req-999');
     assert.equal(result.governed_capability.content_digest_sha256.length, 64);
+    assert.equal(result.governed_capability.total_records, 143);
+    assert.equal(result.governed_capability.returned_records, 100);
+    assert.equal(result.governed_capability.records.length, 100);
+    assert.equal(result.governed_capability.provenance.source, 'USGS');
+    assert.equal(result.governed_capability.provenance.validation_status, 'NOT VERIFIED');
+
+    assert.equal(
+      recordedRequests[0].url,
+      '/tantra/capabilities/cap-gev-earthquake-monitoring/contract'
+    );
+    assert.equal(recordedRequests[1].body.capability_version, '1.0.0');
+    assert.equal(recordedRequests[1].body.purpose, 'seismic_hazard_monitoring');
+    assert.equal(recordedRequests[1].url, '/tantra/access/request');
+    assert.equal(recordedRequests[2].body.request_id, 'grant-req-999');
+    assert.deepEqual(recordedRequests[2].body.query_params, { limit: 100 });
+    assert.equal(
+      recordedRequests[2].url,
+      '/tantra/capabilities/cap-gev-earthquake-monitoring/retrieve'
+    );
+  });
+
+  await t.test('executeWorkload: denied access stops before data retrieval', async () => {
+    const { executeWorkload } = require('../../services/execution/execution_participant');
+    process.env.MASTERDB_URL = tantraBaseUrl;
+    recordedRequests = [];
+
+    server.removeAllListeners('request');
+    server.on('request', (req, res) => {
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        recordedRequests.push(req.url);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (req.url.includes('/contract')) {
+          return res.end(JSON.stringify({
+            capability_id: 'cap-gev-earthquake-monitoring',
+            capability_name: 'Earthquake Monitoring',
+            required_purpose: 'seismic_hazard_monitoring'
+          }));
+        }
+        return res.end(JSON.stringify({
+          request_id: 'denied-req',
+          authorized: false,
+          reason: 'Application is not approved'
+        }));
+      });
+    });
+
+    const mockContext = {
+      token: 'mock-sarathi-rs256-token',
+      bridgeTokenData: { aud: 'masterdb' }
+    };
+
+    await assert.rejects(
+      executeWorkload(
+        { capability_id: 'cap-gev-earthquake-monitoring' },
+        'test-trace-denied',
+        'test-exec-denied',
+        mockContext
+      ),
+      /MASTERDB access request denied: Application is not approved/
+    );
+    assert.equal(recordedRequests.length, 2);
+    assert.equal(recordedRequests.some(url => url.includes('/retrieve')), false);
   });
 
   await t.test('executeWorkload: upstream MASTERDB failure cannot report false success', async () => {
     const { executeWorkload } = require('../../services/execution/execution_participant');
-    process.env.MASTERDB_URL = baseUrl;
+    process.env.MASTERDB_URL = tantraBaseUrl;
 
     server.removeAllListeners('request');
     server.on('request', async (req, res) => {
