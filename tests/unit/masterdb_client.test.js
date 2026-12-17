@@ -8,6 +8,29 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
   let mockStatusCode = 200;
   let mockResponseBody = {};
   let delayMs = 0;
+  const nativeFetch = global.fetch;
+
+  function installSarathiTokenMock(tokens, failureStatus = null, failAt = 1) {
+    const requests = [];
+    let tokenIndex = 0;
+    global.fetch = async (url, options = {}) => {
+      if (String(url).endsWith('/token')) {
+        requests.push(JSON.parse(options.body));
+        if (failureStatus && requests.length === failAt) {
+          return { ok: false, status: failureStatus };
+        }
+        const token = tokens[tokenIndex++];
+        if (token === undefined) throw new Error('Unexpected extra Sarathi token request');
+        if (token === null) return { ok: true, json: async () => ({}) };
+        return { ok: true, json: async () => ({ token }) };
+      }
+      return nativeFetch(url, options);
+    };
+    return {
+      requests,
+      restore() { global.fetch = nativeFetch; }
+    };
+  }
 
   const server = http.createServer(async (req, res) => {
     let body = '';
@@ -227,6 +250,11 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
       magnitude: 4.1
     }));
     server.removeAllListeners('request');
+    const sarathi = installSarathiTokenMock([
+      'mock-rs256-contract-token',
+      'mock-rs256-access-token',
+      'mock-rs256-retrieval-token'
+    ]);
     server.on('request', async (req, res) => {
       let body = '';
       req.on('data', chunk => { body += chunk; });
@@ -235,6 +263,7 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
         recordedRequests.push({
           method: req.method,
           url: req.url,
+          authorization: req.headers.authorization,
           body: requestBody
         });
         if (req.url.includes('/contract')) {
@@ -287,15 +316,20 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
       token: 'mock-sarathi-rs256-token',
       bridgeTokenData: { aud: 'masterdb' }
     };
-    const result = await executeWorkload(
-      {
-        capability_id: 'cap-gev-earthquake-monitoring',
-        query_params: {}
-      },
-      'test-trace-id',
-      'test-exec-id',
-      mockContext
-    );
+    let result;
+    try {
+      result = await executeWorkload(
+        {
+          capability_id: 'cap-gev-earthquake-monitoring',
+          query_params: {}
+        },
+        'test-trace-id',
+        'test-exec-id',
+        mockContext
+      );
+    } finally {
+      sarathi.restore();
+    }
 
     assert.ok(result.governed_capability);
     assert.equal(result.governed_capability.capability_id, 'cap-gev-earthquake-monitoring');
@@ -315,11 +349,29 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
     assert.equal(recordedRequests[1].body.purpose, 'seismic_hazard_monitoring');
     assert.equal(recordedRequests[1].url, '/tantra/access/request');
     assert.equal(recordedRequests[2].body.request_id, 'grant-req-999');
+    assert.equal(recordedRequests[2].body.access_token, 'grant-tok-999');
     assert.deepEqual(recordedRequests[2].body.query_params, { limit: 100 });
+    assert.equal(recordedRequests[2].body.trace_id, 'test-trace-id');
+    assert.equal(recordedRequests[2].body.execution_id, 'test-exec-id');
     assert.equal(
       recordedRequests[2].url,
       '/tantra/capabilities/cap-gev-earthquake-monitoring/retrieve'
     );
+    assert.deepEqual(recordedRequests.map(request => request.authorization), [
+      'Bearer mock-rs256-contract-token',
+      'Bearer mock-rs256-access-token',
+      'Bearer mock-rs256-retrieval-token'
+    ]);
+    assert.equal(new Set(recordedRequests.map(request => request.authorization)).size, 3);
+    assert.equal(sarathi.requests.length, 3);
+    for (const tokenRequest of sarathi.requests) {
+      assert.equal(tokenRequest.algorithm, 'RS256');
+      assert.equal(tokenRequest.actor, 'tantra-execution');
+      assert.equal(tokenRequest.audience, 'masterdb');
+      assert.deepEqual(tokenRequest.roles, ['ecosystem-reader']);
+      assert.equal(tokenRequest.trace_id, 'test-trace-id');
+      assert.equal(tokenRequest.execution_id, 'test-exec-id');
+    }
   });
 
   await t.test('executeWorkload: denied access stops before data retrieval', async () => {
@@ -328,6 +380,10 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
     recordedRequests = [];
 
     server.removeAllListeners('request');
+    const sarathi = installSarathiTokenMock([
+      'mock-rs256-contract-token',
+      'mock-rs256-access-token'
+    ]);
     server.on('request', (req, res) => {
       let body = '';
       req.on('data', chunk => { body += chunk; });
@@ -354,17 +410,22 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
       bridgeTokenData: { aud: 'masterdb' }
     };
 
-    await assert.rejects(
-      executeWorkload(
-        { capability_id: 'cap-gev-earthquake-monitoring' },
-        'test-trace-denied',
-        'test-exec-denied',
-        mockContext
-      ),
-      /MASTERDB access request denied: Application is not approved/
-    );
+    try {
+      await assert.rejects(
+        executeWorkload(
+          { capability_id: 'cap-gev-earthquake-monitoring' },
+          'test-trace-denied',
+          'test-exec-denied',
+          mockContext
+        ),
+        /MASTERDB access request denied: Application is not approved/
+      );
+    } finally {
+      sarathi.restore();
+    }
     assert.equal(recordedRequests.length, 2);
     assert.equal(recordedRequests.some(url => url.includes('/retrieve')), false);
+    assert.equal(sarathi.requests.length, 2);
   });
 
   await t.test('executeWorkload: upstream MASTERDB failure cannot report false success', async () => {
@@ -372,6 +433,7 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
     process.env.MASTERDB_URL = tantraBaseUrl;
 
     server.removeAllListeners('request');
+    const sarathi = installSarathiTokenMock(['mock-rs256-contract-token']);
     server.on('request', async (req, res) => {
       res.writeHead(503, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'MASTERDB ingestion store offline' }));
@@ -382,20 +444,95 @@ test('MasterDbClient - Complete contract, auth, retrieval, and error handling su
       bridgeTokenData: { aud: 'masterdb' }
     };
 
-    await assert.rejects(
-      async () => {
-        await executeWorkload(
-          { capability_id: 'cap-mangrove-monitoring' },
-          'test-trace-err',
-          'test-exec-err',
-          mockContext
+    try {
+      await assert.rejects(
+        async () => {
+          await executeWorkload(
+            { capability_id: 'cap-mangrove-monitoring' },
+            'test-trace-err',
+            'test-exec-err',
+            mockContext
+          );
+        },
+        (err) => {
+          assert.match(err.message, /MASTERDB request failed/);
+          return true;
+        }
+      );
+    } finally {
+      sarathi.restore();
+    }
+  });
+
+  await t.test('executeWorkload: token acquisition failures stop before the next MasterDB request', async () => {
+    const { executeWorkload } = require('../../services/execution/execution_participant');
+    process.env.MASTERDB_URL = tantraBaseUrl;
+    for (const failAt of [1, 2, 3]) {
+      recordedRequests = [];
+      server.removeAllListeners('request');
+      server.on('request', (req, res) => {
+        let body = '';
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', () => {
+          recordedRequests.push(req.url);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          if (req.url.includes('/contract')) {
+            return res.end(JSON.stringify({
+              capability_id: 'cap-mangrove-monitoring',
+              required_purpose: 'environmental_monitoring',
+              capability_version: '1.0.0'
+            }));
+          }
+          if (req.url.includes('/access/request')) {
+            return res.end(JSON.stringify({
+              request_id: 'grant-req-token-fail',
+              access_token: 'grant-token-token-fail',
+              authorized: true
+            }));
+          }
+          return res.end(JSON.stringify({ records: [] }));
+        });
+      });
+
+      const sarathi = installSarathiTokenMock([
+        'mock-rs256-contract-token',
+        'mock-rs256-access-token',
+        'mock-rs256-retrieval-token'
+      ], 503, failAt);
+      try {
+        await assert.rejects(
+          executeWorkload(
+            { capability_id: 'cap-mangrove-monitoring' },
+            `test-trace-token-fail-${failAt}`,
+            `test-exec-token-fail-${failAt}`,
+            { token: 'incoming-reusable-token', bridgeTokenData: { aud: 'masterdb' } }
+          ),
+          /Failed to obtain Sarathi RS256 token: HTTP 503/
         );
-      },
-      (err) => {
-        assert.match(err.message, /MASTERDB request failed/);
-        return true;
+      } finally {
+        sarathi.restore();
       }
-    );
+      assert.equal(sarathi.requests.length, failAt);
+      assert.equal(recordedRequests.length, failAt - 1);
+    }
+
+    recordedRequests = [];
+    const sarathi = installSarathiTokenMock([null]);
+    try {
+      await assert.rejects(
+        executeWorkload(
+          { capability_id: 'cap-mangrove-monitoring' },
+          'test-trace-token-empty',
+          'test-exec-token-empty',
+          { token: 'incoming-reusable-token', bridgeTokenData: { aud: 'masterdb' } }
+        ),
+        /Sarathi did not return an RS256 token/
+      );
+    } finally {
+      sarathi.restore();
+    }
+    assert.equal(sarathi.requests.length, 1);
+    assert.deepEqual(recordedRequests, []);
   });
 
   server.close();

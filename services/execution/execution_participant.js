@@ -28,6 +28,9 @@ async function obtainSarathiToken(trace_id, execution_id) {
     throw new Error(`Failed to obtain Sarathi RS256 token: HTTP ${response.status}`);
   }
   const data = await response.json();
+  if (!data || typeof data.token !== 'string' || !data.token.trim()) {
+    throw new Error('Sarathi did not return an RS256 token');
+  }
   return data.token;
 }
 
@@ -56,21 +59,16 @@ async function executeWorkload(workload, trace_id, execution_id, context = {}) {
   if (capabilityId) {
     const client = new MasterDbClient();
 
-    let token = null;
-    if (context.token && context.bridgeTokenData && context.bridgeTokenData.aud === 'masterdb') {
-      token = context.token;
-    } else {
-      token = await obtainSarathiToken(trace_id, execution_id);
-    }
-
-    const contract = await client.getContract(capabilityId, token);
+    const contractToken = await obtainSarathiToken(trace_id, execution_id);
+    const contract = await client.getContract(capabilityId, contractToken);
     const accessPurpose = purpose || contract.required_purpose || process.env.MASTERDB_PURPOSE;
     if (!accessPurpose) {
       throw new Error(`MASTERDB contract did not provide a required purpose for ${capabilityId}`);
     }
 
+    const accessToken = await obtainSarathiToken(trace_id, execution_id);
     const grant = await client.requestAccess({
-      token,
+      token: accessToken,
       capabilityId,
       applicationId,
       capabilityVersion: contract.capability_version,
@@ -99,8 +97,9 @@ async function executeWorkload(workload, trace_id, execution_id, context = {}) {
     const queryParams = suppliedQueryParams && Object.keys(suppliedQueryParams).length > 0
       ? suppliedQueryParams
       : { limit: 100 };
+    const retrievalToken = await obtainSarathiToken(trace_id, execution_id);
     const retrieval = await client.retrieveData({
-      token,
+      token: retrievalToken,
       grantToken,
       capabilityId,
       requestId: grant.request_id,
