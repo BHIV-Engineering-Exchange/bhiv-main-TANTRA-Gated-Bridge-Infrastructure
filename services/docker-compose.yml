@@ -9,6 +9,9 @@ services:
       - PORT=3000
       - SARATHI_URL=http://sarathi:3001
       - BRIDGE_URL=http://bridge:3002
+      - INSIGHTFLOW_URL=${INSIGHTFLOW_URL:-http://insightflow:3005}
+      - INSIGHTFLOW_ENABLED=true
+      - INSIGHTFLOW_API_KEY=${INSIGHTFLOW_API_KEY}
     depends_on:
       sarathi:
         condition: service_healthy

@@ -26,7 +26,7 @@ function emitExecutionTelemetry(opts) {
   });
 
   if (insightflowAdapter && insightflowAdapter.isEnabled()) {
-    insightflowAdapter.forward({
+    const envelope = {
       source: service || 'tantra',
       trace_id,
       execution_id,
@@ -34,7 +34,45 @@ function emitExecutionTelemetry(opts) {
       status,
       payload: { passive: true, ...payload },
       timestamp: new Date().toISOString()
-    }).catch(() => {});
+    };
+
+    Promise.resolve()
+      .then(() => insightflowAdapter.forward(envelope))
+      .then(result => {
+        const forwarded = result?.forwarded === true;
+        console.log(JSON.stringify({
+          timestamp: new Date().toISOString(),
+          trace_id: trace_id || null,
+          execution_id: execution_id || null,
+          service_name: 'insightflow_delivery',
+          status: forwarded ? 'info' : 'warn',
+          emitting_service: service || 'tantra',
+          event_type: `telemetry:${event_type}`,
+          delivery_status: forwarded ? 'delivered' : 'failed',
+          http_status: result?.status ?? null,
+          timeout: result?.timeout === true,
+          error_category: forwarded ? null : (result?.error_category || 'not_forwarded'),
+          failure_reason: forwarded ? null : (result?.error_category || 'not_forwarded'),
+          retry_count: 0
+        }));
+      })
+      .catch(() => {
+        console.log(JSON.stringify({
+          timestamp: new Date().toISOString(),
+          trace_id: trace_id || null,
+          execution_id: execution_id || null,
+          service_name: 'insightflow_delivery',
+          status: 'warn',
+          emitting_service: service || 'tantra',
+          event_type: `telemetry:${event_type}`,
+          delivery_status: 'failed',
+          http_status: null,
+          timeout: false,
+          error_category: 'adapter_error',
+          failure_reason: 'adapter_error',
+          retry_count: 0
+        }));
+      });
   }
 
   return record;

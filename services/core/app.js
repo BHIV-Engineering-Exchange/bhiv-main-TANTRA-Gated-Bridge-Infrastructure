@@ -7,6 +7,7 @@ const swaggerSpec = require('./swagger');
 const { requestSarathiToken } = require('./sarathi_auth');
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 require('dotenv').config();
+const telemetry = require('../observability/telemetry_emitter');
 
 const app = express();
 app.use(express.json());
@@ -39,6 +40,21 @@ if (
   masterdbBaseUrl.hostname = 'host.docker.internal';
 }
 const MASTERDB_BASE_URL = masterdbBaseUrl.toString().replace(/\/+$/, '');
+
+function emitCoreLifecycleTelemetry(trace_id, execution_id, status) {
+  try {
+    telemetry.emitExecutionTelemetry({
+      trace_id,
+      execution_id,
+      service: 'core',
+      event_type: 'workflow_transition',
+      status,
+      payload: { transition_type: 'lifecycle' }
+    });
+  } catch {
+    log(trace_id, execution_id, 'core', 'warn', 'Core telemetry recording failed');
+  }
+}
 
 async function getMasterdbAccessToken() {
   return requestSarathiToken({
@@ -239,6 +255,7 @@ app.post('/initiate', async (req, res) => {
   const cet_hash = crypto.createHash('sha256').update(trace_id + ':' + execution_id).digest('hex');
 
   log(trace_id, execution_id, 'core', 'info', `Workflow initiated, cet_hash: ${cet_hash}`);
+  emitCoreLifecycleTelemetry(trace_id, execution_id, 'started');
 
   try {
     log(trace_id, execution_id, 'core', 'info', 'Requesting token from Sarathi');
@@ -275,6 +292,7 @@ app.post('/initiate', async (req, res) => {
     );
 
     log(trace_id, execution_id, 'core', 'success', 'Workflow completed successfully');
+    emitCoreLifecycleTelemetry(trace_id, execution_id, 'completed');
     res.json({
       trace_id,
       execution_id,
@@ -284,6 +302,7 @@ app.post('/initiate', async (req, res) => {
     });
   } catch (err) {
     log(trace_id, execution_id, 'core', 'error', `Workflow failed: ${err.message}`);
+    emitCoreLifecycleTelemetry(trace_id, execution_id, 'failed');
 
     if (err.response) {
       return res.status(err.response.status).json({
