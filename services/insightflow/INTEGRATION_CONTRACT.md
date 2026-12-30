@@ -18,9 +18,8 @@ Authorization: Bearer <insightflow_api_key>
   "execution_id": "uuid",
   "event_type": "string",
   "status": "string",
-  "payload": {},
-  "timestamp": "ISO-8601",
-  "passive": true
+  "payload": { "passive": true },
+  "timestamp": "ISO-8601 UTC"
 }
 ```
 
@@ -42,9 +41,12 @@ The `adapter.js` module implements this contract. When InsightFlow is available,
 | execution_id | string | yes | Immutable execution identifier |
 | event_type | string | yes | Telemetry event classification |
 | status | string | yes | Execution status |
-| payload | object | yes | Event details |
+| payload | object | yes | Event details, including `passive: true` |
 | timestamp | string | yes | ISO 8601 UTC |
-| passive | boolean | yes | Always true |
+
+`passive` is a required boolean inside `payload`; it is not a top-level field.
+
+The current runtime emitter forwards the emitting service as `source` and prefixes event types with `telemetry:`. Ishan approved preserving those existing values as a local compatibility decision. This decision does not verify compatibility with a hosted InsightFlow schema; hosted source and event-type acceptance remain unverified.
 
 ## Event Types
 

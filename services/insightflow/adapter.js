@@ -54,7 +54,22 @@ async function forward(payload) {
     );
     return { forwarded: true, status: response.status };
   } catch (err) {
-    return { forwarded: false, error: err.message };
+    const timeout = err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT' || /timeout/i.test(err.message || '');
+    const httpStatus = err.response?.status ?? null;
+    const errorCategory = httpStatus !== null
+      ? 'http_error'
+      : timeout
+        ? 'timeout'
+        : err.code === 'ECONNREFUSED'
+          ? 'connection_refused'
+          : 'network_error';
+    return {
+      forwarded: false,
+      error: err.message,
+      status: httpStatus,
+      timeout,
+      error_category: errorCategory
+    };
   }
 }
 
